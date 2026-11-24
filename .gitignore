@@ -10,6 +10,7 @@ data/processed/icd10_bert_516_features.csv
 data/processed/*.joblib
 *.zip
 logs_*.txt
+logs/
 
 # Node / Hardhat
 node_modules/
