@@ -24,6 +24,7 @@ BERT = ROOT / "models" / "bert-base-uncased"
 OUT_DIR = ROOT / "models" / "bert-icd10-216"
 
 EPOCHS, BATCH, LR, MAX_LEN = 3, 32, 1e-4, 48
+HEAD_LR = 2e-3         # naya (random) classifier layer tez seekhe -> 216 classes jaldi converge
 TRAIN_TOP_LAYERS = 4   # CPU speed ke liye: sirf upar ki 4 BERT layers + classifier train (baaki 8 frozen)
 torch.manual_seed(42)
 torch.set_num_threads(torch.get_num_threads())
@@ -70,7 +71,9 @@ def main():
           f"{sum(p_.numel() for p_ in model.parameters()) / 1e6:.1f}M", flush=True)
 
     tr_loader, te_loader = batches(train, tok, True), batches(test, tok, False)
-    opt = torch.optim.AdamW(trainable, lr=LR, weight_decay=0.01)
+    head = [p_ for n_, p_ in model.named_parameters() if p_.requires_grad and n_.startswith("classifier")]
+    body = [p_ for n_, p_ in model.named_parameters() if p_.requires_grad and not n_.startswith("classifier")]
+    opt = torch.optim.AdamW([{"params": body, "lr": LR}, {"params": head, "lr": HEAD_LR}], weight_decay=0.01)
     total = EPOCHS * len(tr_loader)
     sched = get_linear_schedule_with_warmup(opt, int(0.1 * total), total)
 
