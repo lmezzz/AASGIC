@@ -1,7 +1,7 @@
 # Project TODO: Blockchain-Governed ICD-10 Disease Classifier
 
 **Team:** Ayaan, Amna, Sabih
-**Project name:** not decided yet. Candidates: **SAGA-ICD** (Secure AI-Governed Architecture for ICD coding), **AASGIC** (AI Accountability System for Governed ICD Classification)
+**Project name:** **AASGIC**: AI Accountability System for Governed ICD Classification (repo: github.com/lmezzz/AASGIC)
 
 ## What this project is
 
@@ -58,19 +58,34 @@ Disease text ──► BERT ──► 516 features ──► classifier ──�
 - [ ] Is picking the **216 ICD categories with the most sub-codes** (chapters A–R, diseases only) acceptable?
 - [ ] Pick the final project name.
 
-### C. Blockchain governance layer (to be designed)
-Open questions to decide first:
-- [ ] **What goes on-chain?** For example, the model version hash, the training-data hash, prediction logs, or approval votes.
-- [ ] **Who are the members/validators?** (e.g. Ayaan, Amna, Sabih as admins, plus hospitals and doctors?)
-- [ ] **What needs approval?** For example, deploying a new model version or changing the dataset.
-- [ ] **Which chain/tool?** For example, Ethereum testnet (Sepolia) + Solidity, Hyperledger Fabric, or a local Ganache/Hardhat chain.
+### C. Blockchain governance layer
 
-Likely tasks once decided:
-- [ ] Smart contract: register model versions (hash of `model.safetensors` + metrics).
-- [ ] Smart contract: multi-member voting to approve or reject a model update.
-- [ ] Log each prediction request (hash of input + predicted code + model version) for auditing.
-- [ ] API (e.g. FastAPI) that only serves the model version currently approved on-chain.
-- [ ] Simple frontend: enter a disease text, see the ICD-10 code and the on-chain approval or audit info.
+**Default design decisions** (chosen so work can start; the team can change them):
+
+| Question | Default |
+|---|---|
+| Which chain/tool? | **Solidity + Hardhat local chain** (free, no real crypto). Same contract can later go to Sepolia testnet. |
+| Who are the members? | **Ayaan, Amna, Sabih**: one wallet each (Hardhat accounts 0, 1, 2) |
+| What needs approval? | **Activating a model version** and **authorising an API operator**, by a **2-of-3 vote** |
+| What goes on-chain? | Model hash (SHA-256 of weights), training-data hash, accuracy, votes, and **one audit record per prediction** (hash of input text + predicted ICD code + model hash). Raw patient text never goes on-chain. |
+
+```
+ Ayaan ─┐
+ Amna  ─┼─ propose / vote ──► AASGICGovernance.sol ──► activeModelHash
+ Sabih ─┘                           ▲      │
+                                    │      └─ PredictionLogged events (audit trail)
+ Client ──► FastAPI /predict ───────┘
+            (refuses to serve unless local model hash == on-chain activeModelHash)
+```
+
+Tasks:
+- [ ] `blockchain/contracts/AASGICGovernance.sol`: members, proposals (model / operator), 2-of-3 voting, active model, prediction audit log
+- [ ] `blockchain/test/`: Hardhat tests for voting, quorum, double-vote, rejection and access control
+- [ ] `governance/`: Python (web3.py) tools to hash the model, deploy, propose, vote and show status
+- [ ] `api/app.py`: FastAPI service that checks the on-chain approved model before serving, and logs each prediction on-chain
+- [ ] End-to-end demo script: deploy → propose fine-tuned model → 2 votes → predict → read audit log
+- [ ] *(Optional)* Simple web frontend
+- [ ] *(Optional)* Deploy the contract to Sepolia testnet
 
 ### D. Deliverables
 - [ ] README with setup + how to run
