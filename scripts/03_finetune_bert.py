@@ -5,8 +5,14 @@ Step 2 me BERT "frozen" tha (uske numbers badle nahi). Yahan:
 - BERT ke upar ek classification layer (768 -> 216) lagate hain
 - Poore model ko ICD-10 text par train karte hain -> BERT ke andar ke numbers bhi medical
   text ke hisaab se adjust ho jaate hain
-- CPU par chal raha hai, isliye max_length chhota (48) aur 3 epochs
+- GPU (CUDA) mile to: saari 12 layers train, 5 epochs, mixed precision
+- Sirf CPU ho to: upar ki 4 layers train (baaki 8 frozen), 3 epochs -> ~1.5 h
+
+Usage:
+  python -u scripts/03_finetune_bert.py                       # device ke hisaab se defaults
+  python -u scripts/03_finetune_bert.py --epochs 4 --train-top-layers 12
 """
+import argparse
 import json
 import time
 from pathlib import Path
@@ -20,14 +26,19 @@ from transformers import AutoModelForSequenceClassification, AutoTokenizer, get_
 
 ROOT = Path(__file__).resolve().parent.parent
 PROC = ROOT / "data" / "processed"
-BERT = ROOT / "models" / "bert-base-uncased"
+LOCAL_BERT = ROOT / "models" / "bert-base-uncased"
+BERT = LOCAL_BERT if LOCAL_BERT.exists() else "google-bert/bert-base-uncased"   # na ho to hub se
 OUT_DIR = ROOT / "models" / "bert-icd10-216"
 
-EPOCHS, BATCH, LR, MAX_LEN = 3, 32, 1e-4, 48
+BATCH, MAX_LEN = 32, 48
 HEAD_LR = 2e-3         # naya (random) classifier layer tez seekhe -> 216 classes jaldi converge
-TRAIN_TOP_LAYERS = 4   # CPU speed ke liye: sirf upar ki 4 BERT layers + classifier train (baaki 8 frozen)
+DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+GPU = DEVICE.type == "cuda"
+AMP = GPU and torch.cuda.is_bf16_supported()   # bf16 mixed precision on Ampere+ GPUs, else fp32
+# defaults: GPU -> full fine-tune; CPU -> sirf top 4 layers (speed ke liye)
+DEFAULTS = {"epochs": 5, "train_top_layers": 12, "lr": 5e-5} if GPU else \
+           {"epochs": 3, "train_top_layers": 4, "lr": 1e-4}
 torch.manual_seed(42)
-torch.set_num_threads(torch.get_num_threads())
 
 
 def batches(df, tok, shuffle):
@@ -44,25 +55,42 @@ def evaluate(model, loader):
     preds, ys = [], []
     for b in loader:
         ys.append(b.pop("labels").numpy())
-        preds.append(model(**b).logits.argmax(-1).numpy())
+        b = {k: v.to(DEVICE) for k, v in b.items()}
+        with torch.autocast(DEVICE.type, dtype=torch.bfloat16, enabled=AMP):
+            preds.append(model(**b).logits.argmax(-1).cpu().numpy())
     p, y = np.concatenate(preds), np.concatenate(ys)
     return {"accuracy": accuracy_score(y, p), "macro_f1": f1_score(y, p, average="macro")}
 
 
 def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--epochs", type=int, default=DEFAULTS["epochs"])
+    ap.add_argument("--train-top-layers", type=int, default=DEFAULTS["train_top_layers"], choices=range(0, 13))
+    ap.add_argument("--lr", type=float, default=DEFAULTS["lr"])
+    ap.add_argument("--limit", type=int, help="quick smoke test: use only N train / N test rows")
+    ap.add_argument("--out", type=Path, default=OUT_DIR, help="where to save the fine-tuned model")
+    args = ap.parse_args()
+    EPOCHS, TRAIN_TOP_LAYERS, LR = args.epochs, args.train_top_layers, args.lr
+    print(f"Device: {DEVICE}" + (f" ({torch.cuda.get_device_name(0)})" if GPU else "") +
+          f" | epochs {EPOCHS} | trainable top layers {TRAIN_TOP_LAYERS}/12 | lr {LR} (head {HEAD_LR})", flush=True)
+
     data = pd.read_csv(PROC / "icd10_216_text.csv")
     lm = json.load(open(PROC / "label_map.json"))
     classes = lm["classes"]
     train, test = data[data.split == "train"], data[data.split == "test"]
+    if args.limit:
+        train, test = train.head(args.limit), test.head(args.limit)
 
     tok = AutoTokenizer.from_pretrained(BERT)
     model = AutoModelForSequenceClassification.from_pretrained(
         BERT, num_labels=len(classes),
         id2label={i: c for i, c in enumerate(classes)}, label2id={c: i for i, c in enumerate(classes)})
 
+    model.to(DEVICE)
     # Neeche ki layers freeze (unke numbers nahi badlenge) -> backward pass chhota -> tez training
-    for p_ in model.bert.embeddings.parameters():
-        p_.requires_grad = False
+    if TRAIN_TOP_LAYERS < 12:
+        for p_ in model.bert.embeddings.parameters():
+            p_.requires_grad = False
     for layer in model.bert.encoder.layer[:12 - TRAIN_TOP_LAYERS]:
         for p_ in layer.parameters():
             p_.requires_grad = False
@@ -82,7 +110,9 @@ def main():
         model.train()
         t, run_loss = time.time(), 0.0
         for i, b in enumerate(tr_loader, 1):
-            loss = model(**b).loss
+            b = {k: v.to(DEVICE) for k, v in b.items()}
+            with torch.autocast(DEVICE.type, dtype=torch.bfloat16, enabled=AMP):
+                loss = model(**b).loss
             loss.backward()
             torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
             opt.step(); sched.step(); opt.zero_grad()
@@ -91,17 +121,21 @@ def main():
                 print(f"  epoch {ep} batch {i}/{len(tr_loader)}  loss {run_loss / i:.3f}  "
                       f"({time.time() - t:.0f}s)", flush=True)
         m = evaluate(model, te_loader)
-        m.update(epoch=ep, train_loss=run_loss / len(tr_loader))
+        m.update(epoch=ep, train_loss=run_loss / len(tr_loader), device=str(DEVICE),
+                 train_top_layers=TRAIN_TOP_LAYERS)
         history.append(m)
         print(f"EPOCH {ep}: train loss {m['train_loss']:.3f} | test accuracy {m['accuracy']:.1%} | "
               f"macro-F1 {m['macro_f1']:.3f}", flush=True)
 
-    OUT_DIR.mkdir(parents=True, exist_ok=True)
-    model.save_pretrained(OUT_DIR)
-    tok.save_pretrained(OUT_DIR)
-    json.dump(lm["names"], open(OUT_DIR / "category_names.json", "w"), indent=2)
-    json.dump(history, open(PROC / "finetune_metrics.json", "w"), indent=2)
-    print(f"Saved fine-tuned model -> {OUT_DIR}")
+    out = args.out
+    out.mkdir(parents=True, exist_ok=True)
+    model.cpu().save_pretrained(out)
+    tok.save_pretrained(out)
+    json.dump(lm["names"], open(out / "category_names.json", "w"), indent=2)
+    json.dump(history, open(out / "finetune_metrics.json", "w"), indent=2)
+    if not args.limit:
+        json.dump(history, open(PROC / "finetune_metrics.json", "w"), indent=2)
+    print(f"Saved fine-tuned model -> {out}")
 
 
 if __name__ == "__main__":
