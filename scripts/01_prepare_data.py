@@ -8,6 +8,7 @@ STEP 1: ICD-10 Kaggle data se 216-class dataset banana.
 - Train/test split CODE ke level par (ek code ka long+short text dono ek hi side) -> no leakage
 """
 import json
+import re
 from pathlib import Path
 
 import pandas as pd
@@ -47,6 +48,19 @@ def cat_name(groups):
     return " ".join(prefix) if len(prefix) >= 1 else groups.mode().iloc[0]
 names = df.groupby("category")["group"].agg(cat_name).to_dict()
 
+# Behtar naam: ICD convention me ".9" code "unspecified" hota hai, jo category ke title jaisa hai
+# (jaise I50.9 "Heart failure, unspecified" -> "Heart failure"). Mile to wahi use karo.
+def clean_title(t):
+    t = re.sub(r",?\s*unspecified\b", "", t, flags=re.I)
+    t = re.sub(r"^Unspecified\s+", "", t, flags=re.I)
+    t = re.sub(r",?\s*(without complications|not intractable).*$", "", t, flags=re.I)
+    t = t.strip(" ,")
+    return t[:1].upper() + t[1:]
+for cat, g in df.groupby("category"):
+    nine = g[g["code"].str.startswith(cat + "9")]
+    if len(nine):
+        names[cat] = clean_title(nine.loc[nine["code"].str.len().idxmin(), "long_desc"])
+
 # ---- 3. Har category se max 40 codes, aur unka train/test split ----
 df = df.sample(frac=1, random_state=SEED)
 df = df[df.groupby("category").cumcount() < MAX_CODES_PER_CLASS].copy()
@@ -58,9 +72,9 @@ for cat, g in df.groupby("category"):
 # ---- 4. Text samples: long description + (alag ho to) short description ----
 rows = []
 for r in df.itertuples():
-    texts = {r.long_desc.strip()}
-    if isinstance(r.short_desc, str):
-        texts.add(r.short_desc.strip())
+    texts = [r.long_desc.strip()]          # list (not set) -> same order every run
+    if isinstance(r.short_desc, str) and r.short_desc.strip() not in texts:
+        texts.append(r.short_desc.strip())
     for t in texts:
         rows.append({"text": t, "icd10_code": r.code, "category": r.category,
                      "category_name": names[r.category], "split": r.split})

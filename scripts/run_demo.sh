@@ -61,3 +61,19 @@ done
 step "7. On-chain state and audit log"
 $GOV status
 $GOV audit
+
+step "8. Tamper test: change the model files after approval -> API must refuse"
+TAMPERED=models/_tampered
+rm -rf $TAMPERED && mkdir -p $TAMPERED
+for f in "$MODEL_DIR"/*; do ln -s "$(realpath "$f")" "$TAMPERED/"; done
+rm "$TAMPERED/category_names.json"
+$PY -c 'import json,sys; n=json.load(open(sys.argv[1])); n["E11"]="TAMPERED LABEL"; json.dump(n, open(sys.argv[2],"w"))' \
+  "$MODEL_DIR/category_names.json" "$TAMPERED/category_names.json"
+kill $API_PID; wait $API_PID 2>/dev/null || true
+AASGIC_MODEL_DIR=$TAMPERED .venv/bin/uvicorn api.app:app --port 8000 > logs/api_tampered.log 2>&1 &
+API_PID=$!
+until curl -s $API/health > /dev/null; do sleep 1; done
+echo "-> /predict with tampered model:"
+curl -s -X POST $API/predict -H 'content-type: application/json' -d '{"text":"Type 2 diabetes"}' \
+  | $PY -c 'import json,sys; d=json.load(sys.stdin)["detail"]; print("  refused:", d["error"]); print("  local hash   :", d["local_model_hash"]); print("  on-chain hash:", d["onchain_active_hash"])'
+rm -rf $TAMPERED

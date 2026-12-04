@@ -7,14 +7,10 @@
 
 1. Take the Kaggle ICD-10 dataset (codes + disease descriptions).
 2. Use **BERT** to turn each disease description into numbers (**516 features**).
-3. Train / fine-tune BERT to predict the ICD-10 category (**216 classes**) from a text description.
-4. Put the model behind a **blockchain governance layer**, so model updates and usage are approved and recorded on-chain.
+3. Fine-tune BERT to predict the ICD-10 category (**216 classes**) from a text description.
+4. Put the model behind a **blockchain governance layer**, so model versions are approved and every prediction is recorded on-chain.
 
-```
-Disease text ──► BERT ──► 516 features ──► classifier ──► ICD-10 code (216 classes)
-                                                  ▲
-                         Blockchain governance layer (approve / log / audit)
-```
+See [README.md](README.md) for setup and usage, [RESULTS.md](RESULTS.md) for evaluation, and [DEMO_OUTPUT.md](DEMO_OUTPUT.md) for the governed demo.
 
 ---
 
@@ -22,73 +18,59 @@ Disease text ──► BERT ──► 516 features ──► classifier ──�
 
 | # | Task | Status |
 |---|---|---|
-| 0 | Environment setup (`.venv`, PyTorch CPU, transformers) | ✅ Done |
-| 0 | Download Kaggle ICD-10 dataset → `data/icd10_raw/` | ✅ Done |
-| 0 | Download BERT (`bert-base-uncased`) → `models/bert-base-uncased/` | ✅ Done |
-| 1 | Build 216-class text dataset (`scripts/01_prepare_data.py`) | ✅ Done |
-| 2 | BERT features → PCA to 516 → new dataset + baseline (`scripts/02_bert_features.py`) | ✅ Done |
-| 3 | Fine-tune BERT on 216 classes (`scripts/03_finetune_bert.py`) | ⏳ **Not finished** |
-| 4 | Prediction demo (`scripts/04_predict.py`) | ⏳ Waiting on step 3 |
-| 5 | Colab GPU notebook (`colab/icd10_bert_pipeline.ipynb`) | 🟡 Written, not tested in Colab |
-| 6 | Blockchain governance layer | ⬜ Not started |
-| 7 | Report / presentation | ⬜ Not started |
+| 0 | Environment setup, dataset + BERT download (`scripts/00_download.py`) | ✅ Done |
+| 1 | 216-class text dataset (`scripts/01_prepare_data.py`) | ✅ Done |
+| 2 | BERT → PCA 516 features dataset + baseline (`scripts/02_bert_features.py`) | ✅ Done |
+| 3 | Fine-tune BERT (`scripts/03_finetune_bert.py`; CPU, top 4/12 layers) | ✅ Done |
+| 4 | Prediction demo (`scripts/04_predict.py`) | ✅ Done |
+| 5 | Evaluation → `RESULTS.md` (`scripts/05_evaluate.py`) | ✅ Done |
+| 6 | Governance smart contract + 12 Hardhat tests (`blockchain/`) | ✅ Done |
+| 7 | Python governance CLI (`governance/cli.py`) | ✅ Done |
+| 8 | Governed prediction API (`api/app.py`) | ✅ Done |
+| 9 | End-to-end demo incl. tamper test (`scripts/run_demo.sh`) | ✅ Done |
+| 10 | README | ✅ Done |
+| 11 | Colab GPU notebook (`colab/icd10_bert_pipeline.ipynb`) | 🟡 Not tested in Colab; it embeds **older copies** of the scripts |
+| 12 | Report / presentation | ⬜ Not started |
 
-### Results so far
+### Results
 - Dataset: **216 classes, 11,164 samples** (9,091 train / 2,073 test), split by ICD code so there is no train/test leakage.
-- PCA 768 → 516 keeps **99.1%** of the variance.
-- Baseline (frozen BERT features + Logistic Regression): **95.9% test accuracy**, macro-F1 **0.950**.
+- Baseline (frozen BERT, 516 PCA features, Logistic Regression): **95.9%** top-1, macro-F1 **0.950**.
+- Fine-tuned BERT (CPU, top 4/12 layers, 3 epochs): **93.5%** top-1, **97.9%** top-3, macro-F1 **0.920**.
+- Everyday wording ("always thirsty, high blood sugar"): **5/10** correct. This is the main weakness.
+- Governance demo: the API refuses an unapproved model, serves the model after a 2-of-3 vote, logs every prediction on-chain, and refuses a tampered model.
 
 ---
 
-## To do
+## Governance design (implemented)
 
-### A. Finish the ML model
-- [ ] **Run fine-tuning (step 3).** Choose one:
-  - [ ] On this machine (CPU, top 4 BERT layers trainable, about 1 hour): `.venv/bin/python -I -u scripts/03_finetune_bert.py > logs_step3.txt 2>&1`
-  - [ ] On Google Colab with a T4 GPU (all 12 layers, about 10–15 min): upload `colab/icd10_bert_pipeline.ipynb`
-- [ ] Compare fine-tuned accuracy with the 95.9% baseline.
-- [ ] Run the demo: `.venv/bin/python -I scripts/04_predict.py`
-- [ ] Test with layman symptom text (e.g. *"high blood sugar, always thirsty"*). This will likely be weaker, since training data is formal ICD wording.
-- [ ] *(Optional)* Try **Bio_ClinicalBERT** instead of `bert-base-uncased` for better medical understanding.
-- [ ] *(Optional)* Use an LLM to generate symptom-style sentences per class to improve layman-text accuracy.
-- [ ] *(Optional)* Fix approximate category names in `data/processed/label_map.json` (display only; labels are the ICD codes).
-
-### B. Confirm with the team
-- [ ] Is **516 features** (BERT 768 → PCA 516) what was intended? (517 columns = 516 features + 1 label.)
-- [ ] Is picking the **216 ICD categories with the most sub-codes** (chapters A–R, diseases only) acceptable?
-- [ ] Pick the final project name.
-
-### C. Blockchain governance layer
-
-**Default design decisions** (chosen so work can start; the team can change them):
-
-| Question | Default |
+| Question | Decision |
 |---|---|
-| Which chain/tool? | **Solidity + Hardhat local chain** (free, no real crypto). Same contract can later go to Sepolia testnet. |
-| Who are the members? | **Ayaan, Amna, Sabih**: one wallet each (Hardhat accounts 0, 1, 2) |
-| What needs approval? | **Activating a model version** and **authorising an API operator**, by a **2-of-3 vote** |
-| What goes on-chain? | Model hash (SHA-256 of weights), training-data hash, accuracy, votes, and **one audit record per prediction** (hash of input text + predicted ICD code + model hash). Raw patient text never goes on-chain. |
+| Chain/tool | **Solidity + Hardhat local chain** (free). Same contract can go to Sepolia testnet. |
+| Members | **Ayaan, Amna, Sabih**: one wallet each (Hardhat accounts 0, 1, 2) |
+| What needs approval | **Activating a model version** and **authorising / revoking an API operator**, by a **2-of-3 vote** |
+| What goes on-chain | Model hash, training-data hash, accuracy, votes, and **one audit event per prediction** (input-text hash + ICD code + confidence + model hash). Raw text never goes on-chain. |
 
-```
- Ayaan ─┐
- Amna  ─┼─ propose / vote ──► AASGICGovernance.sol ──► activeModelHash
- Sabih ─┘                           ▲      │
-                                    │      └─ PredictionLogged events (audit trail)
- Client ──► FastAPI /predict ───────┘
-            (refuses to serve unless local model hash == on-chain activeModelHash)
-```
+---
 
-Tasks:
-- [ ] `blockchain/contracts/AASGICGovernance.sol`: members, proposals (model / operator), 2-of-3 voting, active model, prediction audit log
-- [ ] `blockchain/test/`: Hardhat tests for voting, quorum, double-vote, rejection and access control
-- [ ] `governance/`: Python (web3.py) tools to hash the model, deploy, propose, vote and show status
-- [ ] `api/app.py`: FastAPI service that checks the on-chain approved model before serving, and logs each prediction on-chain
-- [ ] End-to-end demo script: deploy → propose fine-tuned model → 2 votes → predict → read audit log
-- [ ] *(Optional)* Simple web frontend
-- [ ] *(Optional)* Deploy the contract to Sepolia testnet
+## Still to do
 
-### D. Deliverables
-- [ ] README with setup + how to run
+### Improve the model (optional)
+- [ ] Full 12-layer fine-tune on a GPU (the script does this automatically on CUDA) and compare with the 95.9% baseline.
+- [ ] Add symptom-style training sentences (e.g. generated with an LLM) to fix everyday wording.
+- [ ] Try **Bio_ClinicalBERT** instead of `bert-base-uncased`.
+- [ ] Update the Colab notebook to use the current scripts.
+- [ ] 40 of 216 category names are still approximate (no `.9` code to take the title from). This affects display only.
+
+### Confirm with the team
+- [ ] Is **516 features** (BERT 768 → PCA 516) what was intended? (517 columns = 516 features + 1 label.)
+- [ ] Is picking the **216 ICD categories with the most sub-codes** (chapters A–R) acceptable?
+- [ ] Are the governance defaults above (members, 2-of-3, what goes on-chain) what the team wants?
+
+### Blockchain (optional)
+- [ ] Simple web frontend (type a disease, see the code + approval / audit info)
+- [ ] Deploy the contract to Sepolia testnet with real member wallets
+
+### Deliverables
 - [ ] Architecture diagram (ML pipeline + blockchain layer)
 - [ ] Report / paper
 - [ ] Presentation slides
@@ -98,23 +80,18 @@ Tasks:
 ## Repo layout
 
 ```
-blockchain/
-├── TODO.md                          ← this file
-├── scripts/
-│   ├── 01_prepare_data.py           ← builds 216-class text dataset
-│   ├── 02_bert_features.py          ← BERT → 516 features + baseline
-│   ├── 03_finetune_bert.py          ← fine-tunes BERT
-│   └── 04_predict.py                ← text → ICD-10 code demo
-├── colab/icd10_bert_pipeline.ipynb  ← full pipeline for Colab GPU
-├── data/
-│   ├── icd10_raw/                   ← original Kaggle files
-│   └── processed/
-│       ├── icd10_216_text.csv       ← text dataset (216 classes)
-│       ├── icd10_bert_516_features.csv ← NEW dataset: 516 features + label
-│       ├── label_map.json           ← class id ↔ ICD category ↔ name
-│       ├── baseline_metrics.json
-│       └── pca_516.joblib, baseline_logreg.joblib
-└── models/
-    ├── bert-base-uncased/           ← original BERT
-    └── bert-icd10-216/              ← fine-tuned model (created by step 3)
+scripts/
+  00_download.py        dataset + BERT download
+  01_prepare_data.py    216-class text dataset
+  02_bert_features.py   BERT → 516 features + baseline
+  03_finetune_bert.py   fine-tune BERT (auto GPU/CPU)
+  04_predict.py         text → ICD-10 demo
+  05_evaluate.py        test-set evaluation → RESULTS.md
+  run_demo.sh           governed end-to-end demo
+blockchain/             Hardhat: contracts/AASGICGovernance.sol, test/
+governance/             web3.py helpers + CLI
+api/                    FastAPI governed prediction service
+colab/                  GPU notebook
+data/processed/         text dataset, label map, metrics (large feature CSV is regenerated by step 2)
+models/                 (not in git) bert-base-uncased, bert-icd10-216
 ```

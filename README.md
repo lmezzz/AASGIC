@@ -26,18 +26,24 @@ on-chain audit log.
 | 2 | `scripts/02_bert_features.py` | `data/processed/icd10_bert_516_features.csv`: **516 BERT features + label** (PCA 768→516, 99.1% variance) and a LogReg baseline |
 | 3 | `scripts/03_finetune_bert.py` | Fine-tuned classifier → `models/bert-icd10-216/` |
 | 4 | `scripts/04_predict.py` | Text → top-3 ICD-10 categories |
+| 5 | `scripts/05_evaluate.py` | Test-set evaluation → `RESULTS.md` |
 
 - **Classes:** the 216 ICD-10 3-character categories with the most sub-codes, from chapters A–R (diseases). Injuries and external causes (S–Z) are excluded.
 - **Samples:** sub-code descriptions (long + short form) plus ICD-9→10 dictionary wording. Train and test are split **by code**, so the same code never appears in both.
-- **Fine-tuning on CPU:** the top 4 of BERT's 12 layers plus the classifier are trained, and the lower 8 stay frozen. For full fine-tuning on a GPU, use `colab/icd10_bert_pipeline.ipynb`.
+- **Fine-tuning:** on CPU, the top 4 of BERT's 12 layers plus the classifier are trained (lower 8 frozen, about 1.5 h). On a CUDA GPU the script automatically trains all 12 layers for 5 epochs. You can also use `colab/icd10_bert_pipeline.ipynb`.
 
 ### Results
-See `RESULTS.md` (generated after training) and `data/processed/*_metrics.json`.
+Full details are in [`RESULTS.md`](RESULTS.md). Test set: 2,073 texts from ICD codes not seen in training.
 
-| Model | Test accuracy | Macro-F1 |
-|---|---|---|
-| Frozen BERT features (516) + Logistic Regression | 95.9% | 0.950 |
-| Fine-tuned BERT (top 4 layers) | see `RESULTS.md` | |
+| Model | Top-1 accuracy | Top-3 accuracy | Macro-F1 |
+|---|---|---|---|
+| Frozen BERT features (516) + Logistic Regression | 95.9% | n/a | 0.950 |
+| Fine-tuned BERT (CPU, top 4/12 layers, 3 epochs) | 93.5% | 97.9% | 0.920 |
+
+- The simple baseline is slightly ahead. Test texts share a lot of wording with their category's training texts, so frozen features already work well. A full 12-layer GPU fine-tune may close the gap.
+- On everyday wording (e.g. "always thirsty, high blood sugar") the model gets 5 of 10 right. This is the main weakness.
+
+The governed end-to-end demo output, including the tamper test, is in [`DEMO_OUTPUT.md`](DEMO_OUTPUT.md).
 
 ## Governance layer
 
@@ -50,7 +56,7 @@ See `RESULTS.md` (generated after training) and `data/processed/*_metrics.json`.
 
 Python tools (`governance/cli.py`): `deploy`, `propose-model`, `propose-operator`, `vote`, `status`, `audit`.
 
-API (`api/app.py`): `GET /health`, `GET /governance`, `POST /predict`. It re-checks the chain on every request, so a new vote or a revocation takes effect immediately.
+API (`api/app.py`): `GET /health`, `GET /governance`, `POST /predict`. It re-checks the chain on every request, so a new vote or a revocation takes effect immediately. If the model files are changed after approval, even a single label, their hash no longer matches and the API refuses to serve. The demo's step 8 shows this.
 
 ## Setup
 
@@ -71,10 +77,11 @@ cd blockchain && npm install && npx hardhat test && cd ..
 .venv/bin/python -I scripts/00_download.py
 .venv/bin/python -I scripts/01_prepare_data.py
 .venv/bin/python -I -u scripts/02_bert_features.py
-.venv/bin/python -I -u scripts/03_finetune_bert.py       # ~1.5 h on CPU
+.venv/bin/python -I -u scripts/03_finetune_bert.py       # ~1.5 h on CPU, ~15 min on GPU
 .venv/bin/python -I scripts/04_predict.py "type 2 diabetes with kidney disease"
+.venv/bin/python -I scripts/05_evaluate.py               # writes RESULTS.md
 
-# Full governed demo: chain + contract + votes + API + audit log
+# Full governed demo: chain + contract + votes + API + audit log + tamper test
 scripts/run_demo.sh
 ```
 
@@ -94,12 +101,14 @@ curl -X POST localhost:8000/predict -H 'content-type: application/json' -d '{"te
 ## Repo layout
 
 ```
-scripts/      ML pipeline (00-04) + run_demo.sh
+scripts/      ML pipeline (00-05) + run_demo.sh
 blockchain/   Hardhat project: contracts/AASGICGovernance.sol, test/
 governance/   web3.py helpers + CLI
 api/          FastAPI governed prediction service
 colab/        GPU notebook for the ML pipeline
 data/processed/  216-class text dataset, label map, metrics (large feature CSV is regenerated)
+RESULTS.md    evaluation results (generated)
+DEMO_OUTPUT.md  output of the governed demo
 TODO.md       task tracker
 ```
 

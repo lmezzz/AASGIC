@@ -15,15 +15,15 @@ from transformers import AutoModelForSequenceClassification, AutoTokenizer
 ROOT = Path(__file__).resolve().parent.parent
 MODEL = ROOT / "models" / "bert-icd10-216"
 
-DEMO = [
-    "Type 2 diabetes mellitus with diabetic chronic kidney disease",
-    "malignant tumor of the breast, left side",
-    "acute myocardial infarction of anterior wall",
-    "Crohn's disease of small intestine with bleeding",
-    "chronic obstructive pulmonary disease with acute exacerbation",
-    "major depressive disorder, recurrent, severe",
-    "high blood sugar, frequent urination, always thirsty",   # layman symptoms (harder!)
-    "chest pain, breathlessness, heart attack",
+DEMO = [   # all of these categories are among the 216 classes
+    "Type 2 diabetes mellitus with diabetic chronic kidney disease",       # E11
+    "malignant neoplasm of upper-outer quadrant of left female breast",    # C50
+    "Crohn's disease of small intestine with bleeding",                    # K50
+    "cerebral infarction due to thrombosis of left middle cerebral artery",  # I63
+    "acute on chronic systolic heart failure",                             # I50
+    "primary open-angle glaucoma, bilateral",                              # H40
+    "high blood sugar, frequent urination, always thirsty",   # E11, layman symptoms (harder!)
+    "chest pain, breathlessness, heart failure",              # I50, layman
 ]
 
 
