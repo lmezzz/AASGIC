@@ -51,8 +51,12 @@ def cmd_propose_model(args):
     dhash = chain.sha256_file(ROOT / args.data)
     acc = args.accuracy
     if acc is None:
-        metrics = json.loads((ROOT / "data/processed/finetune_metrics.json").read_text())
-        acc = metrics[-1]["accuracy"]
+        # metrics saved next to the model (03_finetune_bert.py --out), else the pipeline default
+        mfile = next((f for f in [model_dir / "finetune_metrics.json",
+                                  ROOT / "data/processed/finetune_metrics.json"] if f.exists()), None)
+        if mfile is None:
+            raise SystemExit("No finetune_metrics.json found; pass --accuracy explicitly")
+        acc = json.loads(mfile.read_text())[-1]["accuracy"]
     bps = round(acc * 10000)
     rcpt = chain.send(w3, gov.functions.proposeModel(mhash, dhash, bps, args.uri),
                       chain.member_account(w3, args.by))
@@ -124,7 +128,7 @@ def cmd_audit(args):
         a = ev["args"]
         print(f"  #{a['predictionId']}  ICD {a['icdCode']:<4} conf {a['confidenceBps'] / 100:5.1f}%  "
               f"input 0x{a['inputHash'].hex()[:16]}...  model 0x{a['modelHash'].hex()[:12]}...  "
-              f"block {ev['blockNumber']}  tx {ev['transactionHash'].hex()[:18]}...")
+              f"block {ev['blockNumber']}  tx 0x{ev['transactionHash'].hex().removeprefix('0x')[:16]}...")
 
 
 def main():

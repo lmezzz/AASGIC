@@ -18,7 +18,8 @@ step "1. Start local blockchain (Hardhat) and compile contract"
 (cd blockchain && npx --no-install hardhat compile --quiet)
 if ! curl -s -o /dev/null -X POST -H 'content-type: application/json' \
      --data '{"jsonrpc":"2.0","id":1,"method":"eth_chainId","params":[]}' http://127.0.0.1:8545; then
-  (cd blockchain && npx --no-install hardhat node > ../logs/hardhat.log 2>&1 &)
+  # fully detached so this script can exit while the chain keeps running
+  (cd blockchain && setsid nohup npx --no-install hardhat node > ../logs/hardhat.log 2>&1 < /dev/null &)
   until grep -q "Started HTTP" logs/hardhat.log 2>/dev/null; do sleep 1; done
 fi
 echo "chain running at http://127.0.0.1:8545"
@@ -53,8 +54,8 @@ for t in "Type 2 diabetes mellitus with diabetic chronic kidney disease" \
   echo "INPUT: $t"
   curl -s -X POST $API/predict -H 'content-type: application/json' -d "{\"text\":\"$t\"}" \
     | $PY -c 'import json,sys; r=json.load(sys.stdin); p=r["prediction"]; a=r["audit"]
-print(f"  -> {p[\"icd10_category\"]}  {p[\"name\"][:55]}  ({p[\"confidence\"]:.1%})")
-print(f"     on-chain audit #{a[\"prediction_id\"]}  block {a[\"block\"]}  tx {a[\"tx_hash\"][:20]}...")'
+print("  -> %s  %s  (%.1f%%)" % (p["icd10_category"], p["name"][:55], 100 * p["confidence"]))
+print("     on-chain audit #%s  block %s  tx %s..." % (a["prediction_id"], a["block"], a["tx_hash"][:20]))'
 done
 
 step "7. On-chain state and audit log"
